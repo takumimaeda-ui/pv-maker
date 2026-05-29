@@ -1,3 +1,4 @@
+# --- core ---
 moviepy==1.0.3
 librosa==0.10.2
 Pillow==10.4.0
@@ -9,3 +10,7 @@ decorator==4.4.2
 imageio==2.34.2
 imageio-ffmpeg==0.5.1
 proglog==0.1.10
+
+# --- Whisper (auto lyric sync) ---
+openai-whisper==20231117
+tiktoken>=0.3.3

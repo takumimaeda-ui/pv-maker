@@ -277,6 +277,17 @@ def main():
     parser.add_argument("--audio", required=True, help="Audio file (.mp3 or .wav)")
     parser.add_argument("--images", required=True, help="Folder containing JPG/PNG images")
     parser.add_argument("--lyrics", default=None, help="Lyrics file (.lrc or .csv). Optional.")
+    parser.add_argument("--lyrics-text", default=None,
+                        help="Plain text lyrics file (no timestamps). Use with --whisper for auto-sync.")
+    parser.add_argument("--whisper", action="store_true",
+                        help="Auto-detect lyric timing with Whisper AI (requires --lyrics-text)")
+    parser.add_argument("--whisper-model", default="base",
+                        choices=["tiny", "base", "small", "medium", "large"],
+                        help="Whisper model size (default: base). larger=accurate but slower.")
+    parser.add_argument("--whisper-lang", default="ja",
+                        help="Language code for Whisper (default: ja). e.g. en, zh, ko")
+    parser.add_argument("--save-lrc", default=None,
+                        help="Save auto-generated LRC to this path (optional)")
     parser.add_argument("--output", default="output/pv.mp4", help="Output MP4 path (default: output/pv.mp4)")
     parser.add_argument("--fps", type=int, default=30, help="Frame rate (default: 30)")
     parser.add_argument("--resolution", type=parse_resolution, default=(1920, 1080),
@@ -306,6 +317,12 @@ def main():
     if args.lyrics and not Path(args.lyrics).exists():
         print(f"[error] Lyrics file not found: {args.lyrics}", file=sys.stderr)
         sys.exit(1)
+    if args.lyrics_text and not Path(args.lyrics_text).exists():
+        print(f"[error] Lyrics text file not found: {args.lyrics_text}", file=sys.stderr)
+        sys.exit(1)
+    if args.whisper and not args.lyrics_text:
+        print("[error] --whisper requires --lyrics-text <path>", file=sys.stderr)
+        sys.exit(1)
 
     # Create output directory
     out_path = Path(args.output)
@@ -320,11 +337,28 @@ def main():
 
     # --- Load assets ---
     images = load_images(args.images)
-    lyrics = load_lyrics(args.lyrics) if args.lyrics else []
-    if lyrics:
+
+    # --- Lyrics: Whisper auto-sync or manual LRC ---
+    lyrics = []
+    if args.whisper and args.lyrics_text:
+        # Auto-sync with Whisper
+        from src.whisper_sync import auto_sync_lyrics
+        lyrics = auto_sync_lyrics(
+            audio_path=args.audio,
+            lyrics_txt_path=args.lyrics_text,
+            model_size=args.whisper_model,
+            language=args.whisper_lang,
+            lrc_output_path=args.save_lrc,
+        )
+        print(f"[lyrics] Auto-synced {len(lyrics)} lines via Whisper.")
+    elif args.lyrics_text and not args.whisper:
+        print("[warn] --lyrics-text specified without --whisper. Add --whisper to enable auto-sync.")
+        print("[lyrics] No lyrics loaded. Use --lyrics for LRC or add --whisper for auto-sync.")
+    elif args.lyrics:
+        lyrics = load_lyrics(args.lyrics)
         print(f"[lyrics] Loaded {len(lyrics)} lines from {args.lyrics}")
     else:
-        print("[lyrics] No lyrics file — proceeding without subtitles.")
+        print("[lyrics] No lyrics — proceeding without subtitles.")
 
     # --- Build scene schedule ---
     scene_times = get_scene_change_times(
