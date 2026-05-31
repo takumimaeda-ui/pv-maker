@@ -168,7 +168,7 @@ def render_lyric(
     font_size: int = 72,
     karaoke: bool = False,
 ) -> Image.Image:
-    """Draw lyric text onto image with shadow, fade, and optional karaoke highlight."""
+    """Draw lyric text onto image with semi-transparent black bar (#7), shadow, fade, and optional karaoke highlight."""
     if not text or fade_alpha <= 0:
         return img
 
@@ -188,9 +188,23 @@ def render_lyric(
 
     alpha_int = int(fade_alpha * 255)
 
-    # Drop shadow
-    shadow_alpha = int(alpha_int * 0.7)
-    for dx, dy in [(2, 2), (3, 3), (-1, -1)]:
+    # --- #7 Fix: semi-transparent black bar behind lyrics ---
+    bar_padding_x = 40
+    bar_padding_y = 18
+    bar_x0 = x - bar_padding_x
+    bar_y0 = y - bar_padding_y
+    bar_x1 = x + tw + bar_padding_x
+    bar_y1 = y + th + bar_padding_y
+    bar_alpha = int(fade_alpha * 175)  # 0-255, ~70% opacity
+    draw.rounded_rectangle(
+        [bar_x0, bar_y0, bar_x1, bar_y1],
+        radius=12,
+        fill=(0, 0, 0, bar_alpha),
+    )
+
+    # Drop shadow (lighter now that we have the bar)
+    shadow_alpha = int(alpha_int * 0.5)
+    for dx, dy in [(2, 2), (3, 3)]:
         draw.text((x + dx, y + dy), text, font=font, fill=(0, 0, 0, shadow_alpha))
 
     if karaoke and karaoke_progress > 0:

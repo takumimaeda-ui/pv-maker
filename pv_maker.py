@@ -61,14 +61,13 @@ except ImportError:
     sys.exit(1)
 
 from src.audio_analysis import analyze_audio, get_onset_strength_at, get_scene_change_times
-from src.lyrics import load_lyrics, get_active_lyric, get_lyric_progress
+from src.lyrics import load_lyrics, get_active_lyric, get_lyric_progress, lyric_fade_alpha_v2
 from src.effects import (
     apply_ken_burns,
     apply_cinematic_grade,
     apply_beat_flash,
     crossfade,
     render_lyric,
-    lyric_fade_alpha,
 )
 
 
@@ -150,17 +149,6 @@ def get_current_scene(scenes: list[dict], t: float) -> tuple[dict, int]:
 
 
 # ---------------------------------------------------------------------------
-# Lyric line end-time helper
-# ---------------------------------------------------------------------------
-
-def get_lyric_end(lyrics, idx: int, display_duration: float = 3.5) -> float:
-    line = lyrics[idx]
-    if idx + 1 < len(lyrics):
-        return min(line.time + display_duration, lyrics[idx + 1].time)
-    return line.time + display_duration
-
-
-# ---------------------------------------------------------------------------
 # Main frame renderer
 # ---------------------------------------------------------------------------
 
@@ -239,12 +227,11 @@ class PVRenderer:
         frame = apply_beat_flash(frame, flash_strength * 0.4)
 
         # Lyric overlay
+        # #1 Fix: use lyric_fade_alpha_v2 — lyrics stay visible until next line starts
         if self.lyrics:
             active = get_active_lyric(self.lyrics, t)
             if active:
-                idx_l = self.lyrics.index(active)
-                line_end = get_lyric_end(self.lyrics, idx_l)
-                alpha = lyric_fade_alpha(t, active.time, line_end)
+                alpha = lyric_fade_alpha_v2(self.lyrics, t)
                 kprogress = get_lyric_progress(self.lyrics, t) if self.karaoke else 0.0
                 frame = render_lyric(
                     frame,

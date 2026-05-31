@@ -1,6 +1,11 @@
 """
 Lyrics parsing and synchronization module.
 Supports LRC format and simple CSV+timestamp format.
+
+Fix #1: Lyrics never disappear while singing.
+  - Active lyric stays visible until the NEXT lyric begins (no fixed timeout).
+  - Only fade out in the final 0.4s before the next line starts.
+  - After the last lyric, stay visible for up to 8 seconds.
 """
 
 import re
@@ -9,11 +14,23 @@ from dataclasses import dataclass
 from pathlib import Path
 
 
+# How long the LAST lyric stays visible after it starts (seconds)
+LAST_LYRIC_HOLD = 8.0
+# Fade-out window before next lyric (seconds)
+FADE_OUT_WINDOW = 0.4
+# Fade-in window after lyric starts (seconds)
+FADE_IN_WINDOW = 0.3
+
+
 @dataclass
 class LyricLine:
     time: float   # seconds
     text: str
 
+
+# ---------------------------------------------------------------------------
+# Parsers
+# ---------------------------------------------------------------------------
 
 def parse_lrc(path: str) -> list[LyricLine]:
     """Parse LRC file format: [mm:ss.xx] or [mm:ss:xx] timestamps."""
@@ -43,10 +60,7 @@ def parse_lrc(path: str) -> list[LyricLine]:
 
 
 def parse_csv(path: str) -> list[LyricLine]:
-    """
-    Parse simple CSV with columns: time_seconds, text
-    Example row: 12.5, "Hello world"
-    """
+    """Parse simple CSV: time_seconds, text"""
     lines = []
     with open(path, encoding="utf-8", newline="") as f:
         reader = csv.reader(f)
@@ -59,7 +73,7 @@ def parse_csv(path: str) -> list[LyricLine]:
                 if text:
                     lines.append(LyricLine(time=t, text=text))
             except ValueError:
-                pass  # Skip header or malformed rows
+                pass
 
     lines.sort(key=lambda x: x.time)
     return lines
@@ -73,7 +87,6 @@ def load_lyrics(path: str) -> list[LyricLine]:
     elif ext == ".csv":
         return parse_csv(path)
     else:
-        # Try LRC first, fallback to CSV
         try:
             result = parse_lrc(path)
             if result:
@@ -83,48 +96,105 @@ def load_lyrics(path: str) -> list[LyricLine]:
         return parse_csv(path)
 
 
-def get_active_lyric(lyrics: list[LyricLine], t: float, display_duration: float = 3.5) -> LyricLine | None:
-    """Return the lyric line active at time t, or None."""
-    active = None
-    for line in lyrics:
+# ---------------------------------------------------------------------------
+# #1 Fix: lyrics never disappear while singing
+# ---------------------------------------------------------------------------
+
+def _get_line_window(lyrics: list[LyricLine], idx: int) -> tuple[float, float]:
+    """
+    Return (start, end) time for the lyric at index idx.
+
+    end = next lyric's start time (so lyrics are visible the entire gap).
+    For the last lyric, end = start + LAST_LYRIC_HOLD.
+    """
+    line = lyrics[idx]
+    start = line.time
+    if idx + 1 < len(lyrics):
+        end = lyrics[idx + 1].time   # visible right up until next line
+    else:
+        end = start + LAST_LYRIC_HOLD
+    return start, end
+
+
+def get_active_lyric(lyrics: list[LyricLine], t: float, **_) -> LyricLine | None:
+    """
+    Return the lyric line active at time t, or None.
+
+    A lyric is active from its timestamp until the next lyric starts.
+    No fixed display_duration — lyrics never cut off mid-sentence.
+    """
+    if not lyrics:
+        return None
+
+    active_idx = -1
+    for i, line in enumerate(lyrics):
         if line.time <= t:
-            active = line
-        elif line.time > t:
+            active_idx = i
+        else:
             break
 
-    if active is None:
+    if active_idx < 0:
         return None
 
-    # Hide lyric after display_duration seconds (or until next lyric)
-    idx = lyrics.index(active)
-    if idx + 1 < len(lyrics):
-        next_time = lyrics[idx + 1].time
-        end_time = min(active.time + display_duration, next_time)
-    else:
-        end_time = active.time + display_duration
-
-    if t > end_time:
+    _, end = _get_line_window(lyrics, active_idx)
+    if t > end:
         return None
 
-    return active
+    return lyrics[active_idx]
 
 
-def get_lyric_progress(lyrics: list[LyricLine], t: float, display_duration: float = 3.5) -> float:
+def lyric_fade_alpha_v2(lyrics: list[LyricLine], t: float) -> float:
     """
-    Return progress (0.0-1.0) of current lyric line at time t.
-    Used for karaoke-style highlight sweep.
+    Return display alpha (0.0-1.0) for whichever lyric is active at t.
+
+    - Fade IN over FADE_IN_WINDOW seconds after lyric starts.
+    - Stay at 1.0 throughout the middle.
+    - Fade OUT over FADE_OUT_WINDOW seconds before next lyric starts
+      (only if gap to next lyric is > 0.5s, otherwise instant switch).
     """
-    line = get_active_lyric(lyrics, t, display_duration)
-    if line is None:
+    if not lyrics:
         return 0.0
 
-    idx = lyrics.index(line)
-    if idx + 1 < len(lyrics):
-        duration = min(display_duration, lyrics[idx + 1].time - line.time)
-    else:
-        duration = display_duration
+    active_idx = -1
+    for i, line in enumerate(lyrics):
+        if line.time <= t:
+            active_idx = i
+        else:
+            break
 
+    if active_idx < 0:
+        return 0.0
+
+    start, end = _get_line_window(lyrics, active_idx)
+    if t > end:
+        return 0.0
+
+    # Fade in
+    elapsed = t - start
+    fade_in = min(1.0, elapsed / FADE_IN_WINDOW)
+
+    # Fade out (only if gap is wide enough)
+    gap = end - start
+    if gap > FADE_OUT_WINDOW * 2:
+        time_left = end - t
+        fade_out = min(1.0, time_left / FADE_OUT_WINDOW)
+    else:
+        fade_out = 1.0  # instant switch — no fade out
+
+    return min(fade_in, fade_out)
+
+
+def get_lyric_progress(lyrics: list[LyricLine], t: float, **_) -> float:
+    """
+    Return karaoke progress (0.0-1.0) of current lyric line at time t.
+    """
+    active = get_active_lyric(lyrics, t)
+    if active is None:
+        return 0.0
+
+    idx = lyrics.index(active)
+    start, end = _get_line_window(lyrics, idx)
+    duration = end - start
     if duration <= 0:
         return 1.0
-
-    return min(1.0, max(0.0, (t - line.time) / duration))
+    return min(1.0, max(0.0, (t - start) / duration))
